@@ -275,16 +275,17 @@ class Function:
     args: List[Arg]
     location: str
 
-    def __init__(self, cursor: Cursor):
+    def __init__(self, cursor: Cursor, *, check_comments: bool = True):
         self.name = cursor.spelling
         self.location = stringify_location(cursor.location)
 
         self.annotations = cursor_get_annotations(cursor)
-        self.comment = cursor_get_comment(cursor)
+        self.comment = cursor_get_comment(cursor) if check_comments else None
 
         self.args = [
             Arg(
-                annotations=cursor_get_annotations(arg), comment=cursor_get_comment(arg)
+                annotations=cursor_get_annotations(arg),
+                comment=cursor_get_comment(arg) if check_comments else None,
             )
             for arg in cursor.get_arguments()
         ]
@@ -380,11 +381,17 @@ def check_doxygen_syntax(file_path: str, rizin_path: str) -> None:
 
 
 def check_translation_unit(
-    translation_unit: TranslationUnit, *, skipped_paths: Set[str], rizin_path: str
+    translation_unit: TranslationUnit,
+    *,
+    skipped_paths: Set[str],
+    rizin_path: str,
+    annotation_only_paths: Optional[Set[str]] = None,
 ) -> None:
     """
     Check for issues in translation_unit
     """
+
+    annotation_only_paths = annotation_only_paths or set()
 
     for diagnostic in translation_unit.diagnostics:
         warn(
@@ -403,16 +410,19 @@ def check_translation_unit(
         if not abspath.startswith(rizin_path):
             continue
 
-        if abspath in skipped_paths:
+        annotation_only = abspath in annotation_only_paths
+        if abspath in skipped_paths and not annotation_only:
             continue
 
         if cursor.kind == CursorKind.FUNCTION_DECL:
-            function = Function(cursor)
+            # Keep ownership checks active in files skipped for incomplete
+            # generic type comments, without re-enabling those comment checks.
+            function = Function(cursor, check_comments=not annotation_only)
 
             if function.name in functions:
                 function.diff(functions[function.name])
             functions[function.name] = function
-        elif cursor.kind == CursorKind.STRUCT_DECL:
+        elif cursor.kind == CursorKind.STRUCT_DECL and not annotation_only:
             packed = False
             for field in cursor.get_children():
                 if field.kind == CursorKind.PACKED_ATTR:
@@ -470,6 +480,11 @@ def main() -> int:
         ]
     }
 
+    annotation_only_paths = {
+        os.path.join(rizin_path, "librz", "include", "rz_vector.h"),
+        os.path.join(rizin_path, "librz", "util", "vector.c"),
+    }
+
     # Used to parse compile_commands command entry
     cmd_parser = ArgumentParser()
     cmd_parser.add_argument("-I", action="append")
@@ -508,6 +523,7 @@ def main() -> int:
                     TranslationUnit.from_source(abspath, clang_args),
                     skipped_paths=skipped_paths,
                     rizin_path=rizin_path,
+                    annotation_only_paths=annotation_only_paths,
                 )
             except TranslationUnitLoadError:
                 warn(f"Failed to parse file {relpath}")
